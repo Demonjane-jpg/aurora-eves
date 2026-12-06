@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aurora-eves"
+version = "1.0.0"
+description = "Cross-platform, GPU-accelerated, audio-reactive northern lights live wallpaper"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "AuroraEves Contributors" }]
+keywords = ["wallpaper", "aurora", "northern-lights", "audio-reactive", "opengl", "shaders", "live-wallpaper"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = [
+    "PySide6-Essentials>=6.7",
+    "moderngl>=5.10",
+    "numpy>=1.26",
+    "Pillow>=10.0",
+    "PyAudioWPatch>=0.2.12.6; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+linux-audio = ["sounddevice>=0.5"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+aurora-eves = "aurora_eves.__main__:main"
+
+[project.gui-scripts]
+aurora-eves-gui = "aurora_eves.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["aurora_eves*"]
+
+[tool.setuptools.package-data]
+aurora_eves = ["render/shaders/*.vert", "render/shaders/*.frag", "assets/*.ico"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

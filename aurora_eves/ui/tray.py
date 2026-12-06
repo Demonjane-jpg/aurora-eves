@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from aurora_eves.config.settings import AppSettings
 from aurora_eves.config.themes import Theme
+from aurora_eves.platform.base import MonitorInfo
 from aurora_eves.ui.icons import create_aurora_icon
 
 
@@ -17,6 +18,8 @@ class TrayController(QObject):
     openSettingsRequested = Signal()
     togglePauseRequested = Signal()
     modeSelected = Signal(str)
+    monitorModeSelected = Signal(str)
+    singleMonitorSelected = Signal(str)
     themeSelected = Signal(str)
     toggleAudioRequested = Signal()
     reattachRequested = Signal()
@@ -51,6 +54,13 @@ class TrayController(QObject):
             act.triggered.connect(lambda _=False, m=mode_id: self.modeSelected.emit(m))
             self._mode_menu.addAction(act)
             self._mode_actions[mode_id] = act
+
+        # Monitor submenu
+        self._monitor_menu = self._menu.addMenu("Monitor")
+        self._monitor_group = QActionGroup(self)
+        self._monitor_group.setExclusive(True)
+        self._monitor_actions: dict[str, QAction] = {}
+        self._monitor_ids_sig: list[str] = []
 
         # Quick theme submenu
         self._theme_menu = self._menu.addMenu("Theme")
@@ -91,6 +101,7 @@ class TrayController(QObject):
         self,
         settings: AppSettings,
         themes: list[Theme],
+        monitors: list[MonitorInfo],
         paused: bool,
         pause_reason: str,
         audio_status: str,
@@ -103,6 +114,44 @@ class TrayController(QObject):
 
         for mid, act in self._mode_actions.items():
             act.setChecked(mid == settings.display.mode)
+
+        # Rebuild Monitor submenu cleanly if display list changes
+        mon_sig = [f"{m.id}:{m.name}" for m in monitors]
+        if mon_sig != self._monitor_ids_sig:
+            self._monitor_ids_sig = mon_sig
+            self._monitor_menu.clear()
+            for act in list(self._monitor_actions.values()):
+                self._monitor_group.removeAction(act)
+            self._monitor_actions.clear()
+
+            for key, label in (
+                ("mode:all", "All Monitors"),
+                ("mode:span", "Span Across All Monitors"),
+                ("mode:primary", "Primary Monitor Only"),
+            ):
+                act = QAction(label, self._monitor_group, checkable=True)
+                mode_val = key.split(":", 1)[1]
+                act.triggered.connect(lambda _=False, mv=mode_val: self.monitorModeSelected.emit(mv))
+                self._monitor_menu.addAction(act)
+                self._monitor_actions[key] = act
+
+            if monitors:
+                self._monitor_menu.addSeparator()
+                for m in monitors:
+                    key = f"only:{m.id}"
+                    act = QAction(f"Only {m.name} ({m.width}×{m.height})", self._monitor_group, checkable=True)
+                    act.triggered.connect(lambda _=False, mid=m.id: self.singleMonitorSelected.emit(mid))
+                    self._monitor_menu.addAction(act)
+                    self._monitor_actions[key] = act
+
+        # Mark active monitor selection
+        mm = settings.display.monitor_mode
+        if mm == "selected" and len(settings.display.selected_monitors) == 1:
+            active_mon_act = self._monitor_actions.get(f"only:{settings.display.selected_monitors[0]}")
+        else:
+            active_mon_act = self._monitor_actions.get(f"mode:{mm}")
+        if active_mon_act is not None:
+            active_mon_act.setChecked(True)
 
         self._act_audio.setChecked(settings.audio.enabled)
         self._act_audio_status.setText(f"Audio: {audio_status}")

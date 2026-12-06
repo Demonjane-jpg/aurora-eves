@@ -82,6 +82,8 @@ class AuroraApp(QObject):
         self.tray.openSettingsRequested.connect(self.show_settings)
         self.tray.togglePauseRequested.connect(self.toggle_manual_pause)
         self.tray.modeSelected.connect(self.set_mode)
+        self.tray.monitorModeSelected.connect(self.set_monitor_mode)
+        self.tray.singleMonitorSelected.connect(self.select_single_monitor)
         self.tray.themeSelected.connect(self.select_theme)
         self.tray.toggleAudioRequested.connect(self.toggle_audio)
         self.tray.reattachRequested.connect(self.reattach_wallpaper)
@@ -154,10 +156,55 @@ class AuroraApp(QObject):
             sock.disconnectFromServer()
             sock.deleteLater()
 
+    def _match_qscreen(self, mon: MonitorInfo) -> QScreen | None:
+        screens = self.qt_app.screens()
+        if not screens:
+            return None
+        for scr in screens:
+            if scr.name() == mon.id:
+                return scr
+        # On Qt6 Windows, QScreen.geometry().topLeft() is already in native desktop coordinates
+        for scr in screens:
+            g = scr.geometry()
+            if abs(g.x() - mon.x) < 16 and abs(g.y() - mon.y) < 16:
+                return scr
+        for scr in screens:
+            g = scr.geometry()
+            dpr = float(scr.devicePixelRatio())
+            if abs(g.x() * dpr - mon.x) < 16 and abs(g.y() * dpr - mon.y) < 16:
+                return scr
+        for scr in screens:
+            g = scr.geometry()
+            dpr = float(scr.devicePixelRatio())
+            if abs(round(g.width() * dpr) - mon.width) < 16 and abs(round(g.height() * dpr) - mon.height) < 16:
+                return scr
+        return self.qt_app.primaryScreen()
+
     def _get_monitors(self) -> list[MonitorInfo]:
         mons = self.platform.list_monitors()
         if mons:
-            return mons
+            enriched: list[MonitorInfo] = []
+            for m in mons:
+                qscr = self._match_qscreen(m)
+                friendly = qscr.name().strip() if qscr is not None and qscr.name() else ""
+                if friendly and friendly != m.name:
+                    disp_name = f"{friendly} ({m.name})"
+                else:
+                    disp_name = m.name
+                scale = float(qscr.devicePixelRatio()) if qscr is not None else m.scale
+                enriched.append(
+                    MonitorInfo(
+                        id=m.id,
+                        name=disp_name,
+                        x=m.x,
+                        y=m.y,
+                        width=m.width,
+                        height=m.height,
+                        primary=m.primary,
+                        scale=scale,
+                    )
+                )
+            return enriched
         out: list[MonitorInfo] = []
         primary = self.qt_app.primaryScreen()
         for idx, scr in enumerate(self.qt_app.screens()):
@@ -167,8 +214,8 @@ class AuroraApp(QObject):
                 MonitorInfo(
                     id=scr.name() or f"SCREEN_{idx}",
                     name=scr.name() or f"Display {idx + 1}",
-                    x=int(round(g.x() * dpr)),
-                    y=int(round(g.y() * dpr)),
+                    x=int(g.x()),
+                    y=int(g.y()),
                     width=int(round(g.width() * dpr)),
                     height=int(round(g.height() * dpr)),
                     primary=(scr == primary),
@@ -189,18 +236,6 @@ class AuroraApp(QObject):
             chosen = [m for m in monitors if m.id in sel]
             return chosen or monitors[:1]
         return monitors
-
-    def _match_qscreen(self, mon: MonitorInfo) -> QScreen | None:
-        screens = self.qt_app.screens()
-        for scr in screens:
-            if scr.name() == mon.id:
-                return scr
-        for scr in screens:
-            g = scr.geometry()
-            dpr = float(scr.devicePixelRatio())
-            if abs(g.x() * dpr - mon.x) < 16 and abs(g.y() * dpr - mon.y) < 16:
-                return scr
-        return self.qt_app.primaryScreen()
 
     def _destroy_windows(self) -> None:
         for win, _mon in self._windows:
@@ -240,18 +275,27 @@ class AuroraApp(QObject):
         mode = self.settings.display.mode
 
         if mode == "windowed":
-            primary_mon = next((m for m in monitors if m.primary), monitors[0])
+            target_mon = targets[0] if targets else next((m for m in monitors if m.primary), monitors[0])
             win = AuroraGLWindow(
-                monitor_id=primary_mon.id,
+                monitor_id=target_mon.id,
                 get_state_cb=self._get_render_state,
                 span_slice=(0.0, 1.0),
             )
+            qscr = self._match_qscreen(target_mon)
+            if qscr is not None:
+                win.setScreen(qscr)
             win.setTitle("AuroraEves — Live Northern Lights")
             win.setIcon(create_aurora_icon())
             win.resize(1280, 720)
+            if qscr is not None:
+                g = qscr.availableGeometry()
+                win.setPosition(
+                    g.x() + max(0, (g.width() - 1280) // 2),
+                    g.y() + max(0, (g.height() - 720) // 2),
+                )
             self._connect_window_signals(win)
             win.show()
-            self._windows.append((win, primary_mon))
+            self._windows.append((win, target_mon))
             self.settings_win.refresh_status_badge()
             return
 
@@ -389,6 +433,7 @@ class AuroraApp(QObject):
         self.tray.update_state(
             settings=self.settings,
             themes=self.theme_manager.list_themes(),
+            monitors=self._get_monitors(),
             paused=self._paused,
             pause_reason=self._auto_pause_reason,
             audio_status=self.audio.active_device_name,
@@ -482,6 +527,25 @@ class AuroraApp(QObject):
                 )
         except Exception as exc:
             QMessageBox.warning(self.settings_win, "Shortcut Error", f"Could not create shortcuts:\n{exc}")
+
+    def set_monitor_mode(self, monitor_mode: str) -> None:
+        if monitor_mode not in ("all", "primary", "span", "selected"):
+            return
+        self.settings.display.monitor_mode = monitor_mode
+        self.settings.validate()
+        self.settings_win.load_from_settings(self.settings)
+        self._rebuild_windows()
+        self._sync_tray()
+        self._schedule_save()
+
+    def select_single_monitor(self, monitor_id: str) -> None:
+        self.settings.display.monitor_mode = "selected"
+        self.settings.display.selected_monitors = [monitor_id]
+        self.settings.validate()
+        self.settings_win.load_from_settings(self.settings)
+        self._rebuild_windows()
+        self._sync_tray()
+        self._schedule_save()
 
     def set_mode(self, mode: str) -> None:
         if mode not in ("wallpaper", "fullscreen", "windowed"):

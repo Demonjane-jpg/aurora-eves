@@ -558,7 +558,7 @@ class SettingsWindow(QMainWindow):
         mon_row.addWidget(self._cmb_mon_mode, stretch=1)
         dl.addLayout(mon_row)
 
-        self._monitors_container = QGroupBox("Detected Monitors (for Selected mode)")
+        self._monitors_container = QGroupBox("Detected Monitors (click a checkbox or 'Only This' to switch)")
         self._monitors_layout = QVBoxLayout(self._monitors_container)
         dl.addWidget(self._monitors_container)
 
@@ -608,24 +608,47 @@ class SettingsWindow(QMainWindow):
         self._status_badge.setText(self._backend_status_provider())
 
     def refresh_monitors(self) -> None:
-        while self._monitors_layout.count():
-            item = self._monitors_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-        self._monitor_checks.clear()
+        self._syncing = True
+        try:
+            while self._monitors_layout.count():
+                item = self._monitors_layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            self._monitor_checks.clear()
 
-        monitors = self._monitors_provider()
-        selected = set(self._settings.display.selected_monitors)
-        for m in monitors:
-            tag = " (Primary)" if m.primary else ""
-            chk = QCheckBox(f"{m.name}{tag} — {m.width}×{m.height} at ({m.x}, {m.y})")
-            chk.setChecked((m.id in selected) or (not selected and m.primary))
-            chk.stateChanged.connect(self._on_display_changed)
-            self._monitor_checks[m.id] = chk
-            self._monitors_layout.addWidget(chk)
+            monitors = self._monitors_provider()
+            mon_mode = self._settings.display.monitor_mode
+            selected = set(self._settings.display.selected_monitors)
+            for m in monitors:
+                row_w = QWidget()
+                row_l = QHBoxLayout(row_w)
+                row_l.setContentsMargins(0, 1, 0, 1)
+                row_l.setSpacing(8)
 
-        is_selected_mode = self._settings.display.monitor_mode == "selected"
-        self._monitors_container.setEnabled(is_selected_mode)
+                tag = " (Primary)" if m.primary else ""
+                chk = QCheckBox(f"{m.name}{tag} — {m.width}×{m.height} at ({m.x}, {m.y})")
+                if mon_mode in ("all", "span"):
+                    checked = True
+                elif mon_mode == "primary":
+                    checked = m.primary or (len(monitors) == 1)
+                else:
+                    checked = (m.id in selected) or (not selected and m.primary)
+                chk.setChecked(checked)
+                chk.stateChanged.connect(lambda _state, mid=m.id: self._on_monitor_checkbox_toggled(mid))
+                self._monitor_checks[m.id] = chk
+
+                btn_only = QPushButton("Only This")
+                btn_only.setMaximumWidth(90)
+                btn_only.clicked.connect(lambda _=False, mid=m.id: self._on_only_monitor_clicked(mid))
+
+                row_l.addWidget(chk, stretch=1)
+                row_l.addWidget(btn_only)
+                self._monitors_layout.addWidget(row_w)
+
+            # Always keep monitor selectors enabled so switching monitors never requires changing a dropdown first
+            self._monitors_container.setEnabled(True)
+        finally:
+            self._syncing = False
 
     def refresh_audio_devices(self) -> None:
         self._syncing = True
@@ -896,6 +919,37 @@ class SettingsWindow(QMainWindow):
         self._settings.validate()
         self.settingsChanged.emit(self._settings)
 
+    def _on_only_monitor_clicked(self, monitor_id: str) -> None:
+        self._syncing = True
+        try:
+            idx = self._cmb_mon_mode.findData("selected")
+            if idx >= 0:
+                self._cmb_mon_mode.setCurrentIndex(idx)
+            for mid, chk in self._monitor_checks.items():
+                chk.setChecked(mid == monitor_id)
+        finally:
+            self._syncing = False
+        self._on_display_changed()
+
+    def _on_monitor_checkbox_toggled(self, monitor_id: str) -> None:
+        if self._syncing:
+            return
+        checked_ids = [mid for mid, chk in self._monitor_checks.items() if chk.isChecked()]
+        if not checked_ids and monitor_id in self._monitor_checks:
+            # Keep at least one monitor selected
+            self._syncing = True
+            self._monitor_checks[monitor_id].setChecked(True)
+            self._syncing = False
+            return
+        self._syncing = True
+        try:
+            idx = self._cmb_mon_mode.findData("selected")
+            if idx >= 0:
+                self._cmb_mon_mode.setCurrentIndex(idx)
+        finally:
+            self._syncing = False
+        self._on_display_changed()
+
     def _on_display_changed(self, *_args) -> None:
         if self._syncing:
             return
@@ -903,11 +957,14 @@ class SettingsWindow(QMainWindow):
         mode_data = self._cmb_mode.currentData()
         if mode_data in APP_MODES:
             d.mode = mode_data
+            self._update_quick_mode_buttons(d.mode)
         mon_data = self._cmb_mon_mode.currentData()
+        prev_mon_mode = d.monitor_mode
         if mon_data in MONITOR_MODES:
             d.monitor_mode = mon_data
         d.selected_monitors = [mid for mid, chk in self._monitor_checks.items() if chk.isChecked()]
-        self._monitors_container.setEnabled(d.monitor_mode == "selected")
+        if d.monitor_mode != prev_mon_mode and d.monitor_mode in ("all", "span", "primary"):
+            self.refresh_monitors()
         d.fps_limit = int(round(self._sl_fps.value()))
         d.pause_on_fullscreen = self._chk_pause_fs.isChecked()
         d.pause_on_battery = self._chk_pause_bat.isChecked()
